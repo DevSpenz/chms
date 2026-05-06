@@ -1,0 +1,823 @@
+// Church Management System (CHMS) Database Schema
+// Designed for single church with multi-tenant scalability
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// USER & AUTHENTICATION
+// ============================================
+
+enum UserRole {
+  ADMIN
+  DISTRICT_LEADER
+  CELL_LEADER
+  FINANCE_OFFICER
+  HR_MANAGER
+  MEMBER
+}
+
+model User {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  name          String
+  password      String   // Hashed password
+  role          UserRole @default(MEMBER)
+  phone         String?
+  avatar        String?
+  isActive      Boolean  @default(true)
+  lastLoginAt   DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  cellGroupsLed      CellGroup[]       @relation("CellGroupLeader")
+  districtGroups     District[]        @relation("DistrictLeader")
+  visitorsAssigned   Visitor[]         @relation("VisitorAssignee")
+  followUpsAssigned  FollowUp[]        @relation("FollowUpAssignee")
+  followUpsCreated   FollowUp[]        @relation("FollowUpCreator")
+  transactions       Transaction[]     @relation("TransactionRecorder")
+  transactionsApproved Transaction[]   @relation("TransactionApprover")
+  announcements      Announcement[]    @relation("AnnouncementCreator")
+  events             Event[]           @relation("EventCreator")
+  mediaItems         Media[]           @relation("MediaUploader")
+  activityLogs       ActivityLog[]     @relation("ActivityLogUser")
+  attendanceRecords  Attendance[]      @relation("AttendanceUser")
+  journalEntriesPosted JournalEntry[]  @relation("JournalEntryPosted")
+  staff               Staff?
+
+  @@map("users")
+}
+
+// ============================================
+// VISITOR MANAGEMENT (Core Pipeline)
+// ============================================
+
+enum VisitorStatus {
+  NEW_VISITOR      // First visit recorded
+  SECOND_VISIT     // Second visit recorded
+  THIRD_VISIT      // Third visit recorded
+  CONVERTED        // Converted to member
+  INACTIVE         // No follow-up, went cold
+}
+
+model Visitor {
+  id               String        @id @default(cuid())
+  name             String
+  phone            String?
+  email            String?
+  address          String?
+  location         String?       // Area/neighborhood for leader assignment
+  status           VisitorStatus @default(NEW_VISITOR)
+  notes            String?
+  firstVisitDate   DateTime      @default(now())
+  conversionDate   DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  // Relations
+  assignedLeaderId String?
+  assignedLeader   User?         @relation("VisitorAssignee", fields: [assignedLeaderId], references: [id])
+  visits           Visit[]
+  followUps        FollowUp[]
+  memberId         String?       @unique
+  member           Member?       @relation(fields: [memberId], references: [id])
+
+  @@map("visitors")
+}
+
+model Visit {
+  id            String   @id @default(cuid())
+  visitorId     String
+  visitor       Visitor  @relation(fields: [visitorId], references: [id], onDelete: Cascade)
+  visitNumber   Int      // 1, 2, 3
+  date          DateTime @default(now())
+  serviceType   String?  // Sunday Service, Midweek, Special Event
+  notes         String?
+  createdAt     DateTime @default(now())
+
+  @@unique([visitorId, visitNumber])
+  @@map("visits")
+}
+
+model FollowUp {
+  id            String        @id @default(cuid())
+  visitorId     String
+  visitor       Visitor       @relation(fields: [visitorId], references: [id], onDelete: Cascade)
+  type          String        // phone, visit, message
+  assignedToId  String
+  assignedTo    User          @relation("FollowUpAssignee", fields: [assignedToId], references: [id])
+  assignedById   String?
+  assignedBy    User?         @relation("FollowUpCreator", fields: [assignedById], references: [id])
+  dueDate       DateTime
+  completedAt   DateTime?
+  status        FollowUpStatus @default(PENDING)
+  notes         String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  @@map("follow_ups")
+}
+
+enum FollowUpStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  OVERDUE
+  CANCELLED
+}
+
+// ============================================
+// MEMBERSHIP
+// ============================================
+
+model Member {
+  id              String        @id @default(cuid())
+  name            String
+  phone           String?
+  email           String?
+  address         String?
+  dateOfBirth     DateTime?
+  gender          String?
+  maritalStatus   String?
+  occupation      String?
+  joinDate        DateTime      @default(now())
+  baptismDate     DateTime?
+  membershipStatus MembershipStatus @default(ACTIVE)
+  profilePhoto    String?
+  emergencyContact String?
+  emergencyPhone  String?
+  notes           String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  // Relations
+  cellGroupId     String?
+  cellGroup       CellGroup?    @relation(fields: [cellGroupId], references: [id])
+  attendance      Attendance[]
+  transactions    Transaction[]
+  visitor         Visitor?      // One-to-one: this member came from a visitor
+
+  @@map("members")
+}
+
+enum MembershipStatus {
+  ACTIVE
+  INACTIVE
+  TRANSFERRED
+  DECEASED
+}
+
+// ============================================
+// CELL GROUPS & DISTRICTS
+// ============================================
+
+model District {
+  id          String      @id @default(cuid())
+  name        String
+  description String?
+  leaderId    String?
+  leader      User?       @relation("DistrictLeader", fields: [leaderId], references: [id])
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  // Relations
+  cellGroups  CellGroup[]
+
+  @@map("districts")
+}
+
+model CellGroup {
+  id          String      @id @default(cuid())
+  name        String
+  description String?
+  location    String?
+  meetingDay  String?     // e.g., "Wednesday"
+  meetingTime String?
+  leaderId    String?
+  leader      User?       @relation("CellGroupLeader", fields: [leaderId], references: [id])
+  districtId  String?
+  district    District?   @relation(fields: [districtId], references: [id])
+  isActive    Boolean     @default(true)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  // Relations
+  members     Member[]
+
+  @@map("cell_groups")
+}
+
+// ============================================
+// ATTENDANCE
+// ============================================
+
+enum AttendanceType {
+  SUNDAY_SERVICE
+  MIDWEEK_SERVICE
+  CELL_GROUP
+  SPECIAL_EVENT
+  PRAYER_MEETING
+}
+
+model Attendance {
+  id          String          @id @default(cuid())
+  memberId    String
+  member      Member          @relation(fields: [memberId], references: [id])
+  date        DateTime        @default(now())
+  type        AttendanceType  @default(SUNDAY_SERVICE)
+  notes       String?
+  recordedById String?
+  recordedBy  User?           @relation("AttendanceUser", fields: [recordedById], references: [id])
+  createdAt   DateTime        @default(now())
+
+  @@map("attendance")
+}
+
+// ============================================
+// FINANCE
+// ============================================
+
+enum TransactionType {
+  INCOME
+  EXPENSE
+}
+
+enum PaymentMethod {
+  CASH
+  CHECK
+  BANK_TRANSFER
+  MOBILE_MONEY
+  CARD
+}
+
+model TransactionCategory {
+  id          String   @id @default(cuid())
+  name        String
+  type        TransactionType @default(INCOME)
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  transactions Transaction[]
+  budgets       Budget[]
+
+  @@map("transaction_categories")
+}
+
+model Transaction {
+  id              String            @id @default(cuid())
+  type            TransactionType   @default(INCOME)
+  amount          Float
+  categoryId      String?
+  category        TransactionCategory? @relation(fields: [categoryId], references: [id])
+  
+  // Fund allocation (for designated giving)
+  fundId         String?
+  fund           Fund?            @relation(fields: [fundId], references: [id])
+  
+  // Member contribution
+  memberId        String?
+  member          Member?         @relation(fields: [memberId], references: [id])
+  
+  description     String?
+  paymentMethod   PaymentMethod   @default(CASH)
+  referenceNumber String?
+  date            DateTime        @default(now())
+  recordedById    String?
+  recordedBy      User?           @relation("TransactionRecorder", fields: [recordedById], references: [id])
+  notes           String?
+  
+  // Approval workflow
+  status          String         @default("POSTED") // DRAFT, PENDING_APPROVAL, APPROVED, REJECTED
+  approvedById    String?
+  approvedBy     User?          @relation("TransactionApprover", fields: [approvedById], references: [id])
+  approvedAt    DateTime?
+  
+  // Bank reconciliation
+  bankAccountId   String?
+  isReconciled Boolean     @default(false)
+  reconciledAt DateTime?
+  
+  // Budget reference
+  budgetId       String?
+  
+  createdAt     DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  @@map("transactions")
+}
+
+// ============================================
+// FUNDS ( Designated / Restricted )
+// ============================================
+
+enum FundType {
+  UNRESTRICTED
+  DESIGNATED
+  RESTRICTED
+}
+
+model Fund {
+  id          String    @id @default(cuid())
+  name        String
+  type        FundType  @default(UNRESTRICTED)
+  description String?
+  balance     Float    @default(0)
+  goalAmount  Float?   // For designated funds with a goal
+  isActive    Boolean  @default(true)
+  isDefault   Boolean  @default(false) // One fund can be default
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // Relations
+  transactions Transaction[]
+  budgets     Budget[]
+  journalEntries JournalEntry[]
+
+  @@map("funds")
+}
+
+// ============================================
+// BANK ACCOUNTS
+// ============================================
+
+enum BankAccountType {
+  CHECKING
+  SAVINGS
+  CASH
+  CREDIT_CARD
+}
+
+model BankAccount {
+  id          String        @id @default(cuid())
+  name        String
+  accountType BankAccountType @default(CHECKING)
+  bankName    String?
+  accountNumber String?
+  routingNumber String?
+  balance     Float        @default(0)
+  isActive    Boolean      @default(true)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@map("bank_accounts")
+}
+
+// ============================================
+// BUDGETS
+// ============================================
+
+model Budget {
+  id          String   @id @default(cuid())
+  year        Int      // Budget year (e.g., 2026)
+  fundId     String
+  fund       Fund     @relation(fields: [fundId], references: [id])
+  categoryId String?
+  category   TransactionCategory? @relation(fields: [categoryId], references: [id])
+  amount    Float    // Budgeted amount
+  period    String   @default("ANNUAL") // MONTHLY, QUARTERLY, ANNUAL
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([year, fundId, categoryId])
+  @@map("budgets")
+}
+
+// ============================================
+// JOURNAL ENTRIES (Adjustments)
+// ============================================
+
+enum JournalEntryStatus {
+  DRAFT
+  POSTED
+  VOIDED
+}
+
+model JournalEntry {
+  id          String          @id @default(cuid())
+  date        DateTime        @default(now())
+  description String
+  fundId     String?
+  fund       Fund?          @relation(fields: [fundId], references: [id])
+  status     JournalEntryStatus @default(DRAFT)
+  postedById String?
+  postedBy   User?           @relation("JournalEntryPosted", fields: [postedById], references: [id])
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+
+  // Relations
+  lines      JournalEntryLine[]
+
+  @@map("journal_entries")
+}
+
+model JournalEntryLine {
+  id              String         @id @default(cuid())
+  journalEntryId   String
+  journalEntry    JournalEntry   @relation(fields: [journalEntryId], references: [id], onDelete: Cascade)
+  accountType      String        // DEBIT, CREDIT
+  accountName     String
+  description     String?
+  amount         Float
+
+  @@map("journal_entry_lines")
+}
+
+// ============================================
+// EVENTS & ANNOUNCEMENTS
+// ============================================
+
+model Event {
+  id          String      @id @default(cuid())
+  title       String
+  description String?
+  location    String?
+  startDate   DateTime
+  endDate     DateTime?
+  isAllDay    Boolean     @default(false)
+  isRecurring Boolean     @default(false)
+  recurrencePattern String? // daily, weekly, monthly
+  status      EventStatus @default(SCHEDULED)
+  createdById String?
+  createdBy   User?       @relation("EventCreator", fields: [createdById], references: [id])
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@map("events")
+}
+
+enum EventStatus {
+  SCHEDULED
+  ONGOING
+  COMPLETED
+  CANCELLED
+  POSTPONED
+}
+
+model Announcement {
+  id          String            @id @default(cuid())
+  title       String
+  content     String
+  priority    AnnouncementPriority @default(NORMAL)
+  isPublished Boolean           @default(false)
+  publishedAt DateTime?
+  expiresAt   DateTime?
+  createdById String?
+  createdBy   User?             @relation("AnnouncementCreator", fields: [createdById], references: [id])
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@map("announcements")
+}
+
+enum AnnouncementPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+// ============================================
+// MEDIA
+// ============================================
+
+enum MediaType {
+  SERMON
+  WORSHIP
+  TEACHING
+  TESTIMONY
+  ANNOUNCEMENT
+  OTHER
+}
+
+model Media {
+  id          String    @id @default(cuid())
+  title       String
+  description String?
+  type        MediaType @default(SERMON)
+  fileUrl     String
+  thumbnailUrl String?
+  duration    Int?      // in seconds
+  fileSize    Int?      // in bytes
+  speaker     String?
+  serviceDate DateTime?
+  tags        String?   // JSON array of tags
+  uploadedById String?
+  uploadedBy  User?     @relation("MediaUploader", fields: [uploadedById], references: [id])
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@map("media")
+}
+
+// ============================================
+// ACTIVITY LOG
+// ============================================
+
+model ActivityLog {
+  id          String   @id @default(cuid())
+  userId      String?
+  user        User?    @relation("ActivityLogUser", fields: [userId], references: [id])
+  action      String
+  entityType  String   // visitor, member, transaction, etc.
+  entityId    String?
+  details     String?  // JSON string for additional details
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime @default(now())
+
+  @@map("activity_logs")
+}
+
+// ============================================
+// SETTINGS (for future multi-tenant support)
+// ============================================
+
+model Setting {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  value       String   // JSON string
+  category    String?
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("settings")
+}
+
+// ============================================
+// HR MODULE
+// ============================================
+
+enum EmploymentType {
+  FULL_TIME
+  PART_TIME
+  CONTRACTOR
+  VOLUNTEER
+}
+
+model Staff {
+  id              String        @id @default(cuid())
+  userId          String        @unique
+  user            User          @relation(fields: [userId], references: [id])
+  
+  // Employment Details
+  employeeId     String?
+  jobTitle       String?
+  department     String?
+  hireDate      DateTime      @default(now())
+  employmentType EmploymentType @default(FULL_TIME)
+  
+  // Compensation
+  salary         Float?
+  payType       String?
+  payFrequency  String?
+  
+  // Status
+  status         String        @default("ACTIVE")
+  terminationDate DateTime?
+  
+  // Volunteer specifics
+  isVolunteer    Boolean       @default(false)
+  volunteerRole  String?
+  backgroundCheckDate DateTime?
+  
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  timeOffs       TimeOff[]
+  volunteerHours VolunteerHours[]
+
+  @@map("staff")
+}
+
+model TimeOff {
+  id          String      @id @default(cuid())
+  staffId     String
+  staff       Staff       @relation(fields: [staffId], references: [id])
+  type        String      @default("VACATION")
+  startDate   DateTime
+  endDate     DateTime
+  days        Int
+  status      String      @default("PENDING")
+  approvedById String?
+  approvedAt  DateTime?
+  notes       String?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@map("time_off")
+}
+
+model VolunteerHours {
+  id          String   @id @default(cuid())
+  staffId    String   @unique
+  staff      Staff    @relation(fields: [staffId], references: [id])
+  date       DateTime
+  hours      Float    @default(0)
+  activity   String?
+  createdAt  DateTime @default(now())
+
+  @@map("volunteer_hours")
+}
+
+// ============================================
+// ASSET MANAGEMENT
+// ============================================
+
+enum AssetType {
+  FURNITURE
+  EQUIPMENT
+  TECHNOLOGY
+  VEHICLE
+  BUILDING
+  OTHER
+}
+
+enum AssetStatus {
+  ACTIVE
+  MAINTENANCE
+  DISPOSED
+  LOST
+}
+
+model Asset {
+  id                    String      @id @default(cuid())
+  name                  String
+  description           String?
+  assetType             AssetType   @default(OTHER)
+  serialNumber          String?
+  status                AssetStatus @default(ACTIVE)
+  
+  // Financial
+  purchaseDate          DateTime?
+  purchasePrice         Float?
+  usefulLife            Int?        // years
+  depreciationMethod    String?     // STRAIGHT_LINE, DECLINING_BALANCE
+  currentValue          Float       @default(0)
+  accumulatedDepreciation Float     @default(0)
+  
+  // Location
+  location              String?
+  assignedToStaffId     String?
+  assignedToMemberId    String?
+  
+  // Maintenance
+  warrantyExpiry        DateTime?
+  lastServiceDate       DateTime?
+  nextServiceDate       DateTime?
+  
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
+
+  @@map("assets")
+}
+
+model AssetMaintenance {
+  id            String   @id @default(cuid())
+  assetId       String
+  type          String   // REPAIR, SERVICE, INSPECTION
+  date          DateTime @default(now())
+  cost          Float    @default(0)
+  description   String?
+  performedBy   String?
+  createdAt    DateTime @default(now())
+
+  @@map("asset_maintenance")
+}
+
+// ============================================
+// INVENTORY & PROCUREMENT
+// ============================================
+
+model InventoryItem {
+  id          String   @id @default(cuid())
+  name        String
+  sku         String   @unique
+  category    String
+  description String?
+  quantity    Int      @default(0)
+  minLevel    Int      @default(0) // Reorder alert threshold
+  unitCost    Float?
+  location    String?
+  isTrackable Boolean  @default(true)
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  details     InventoryItemDetail[]
+  orderItems  PurchaseOrderItem[]
+
+  @@map("inventory_items")
+}
+
+model InventoryItemDetail {
+  id              String   @id @default(cuid())
+  inventoryItemId String
+  inventoryItem   InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+  serialNumber    String?
+  status          String   @default("IN_STOCK")
+  assignedTo      String?
+  createdAt      DateTime @default(now())
+
+  @@map("inventory_item_details")
+}
+
+model Vendor {
+  id            String   @id @default(cuid())
+  name          String
+  contactName   String?
+  email         String?
+  phone         String?
+  address       String?
+  paymentTerms  String?  // NET30, NET60, etc
+  rating        Int?     // 1-5
+  isActive      Boolean  @default(true)
+  
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  purchaseOrders PurchaseOrder[]
+
+  @@map("vendors")
+}
+
+enum POStatus {
+  DRAFT
+  PENDING
+  APPROVED
+  RECEIVED
+  CANCELLED
+}
+
+model PurchaseOrder {
+  id          String     @id @default(cuid())
+  vendorId    String
+  vendor      Vendor     @relation(fields: [vendorId], references: [id])
+  
+  date        DateTime   @default(now())
+  status      POStatus   @default(DRAFT)
+  total       Float      @default(0)
+  
+  approvedById String?
+  approvedAt  DateTime?
+  
+  receivedById String?
+  receivedAt   DateTime?
+  
+  notes       String?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  items       PurchaseOrderItem[]
+
+  @@map("purchase_orders")
+}
+
+model PurchaseOrderItem {
+  id              String        @id @default(cuid())
+  purchaseOrderId String
+  purchaseOrder   PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  inventoryItemId String?
+  inventoryItem   InventoryItem? @relation(fields: [inventoryItemId], references: [id])
+  description     String
+  quantity        Int
+  unitPrice       Float
+  receivedQty     Int          @default(0)
+  
+  createdAt       DateTime     @default(now())
+
+  @@map("purchase_order_items")
+}
+
+// ============================================
+// REPORTS & PERIODS
+// ============================================
+
+model FiscalPeriod {
+  id          String   @id @default(cuid())
+  name        String
+  year        Int
+  period      Int      // 1-12 for month, 1-4 for quarter
+  periodType String   @default("MONTHLY") // MONTHLY, QUARTERLY, ANNUAL
+  startDate   DateTime
+  endDate     DateTime
+  isClosed    Boolean  @default(false)
+  closedAt    DateTime?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([year, period, periodType])
+  @@map("fiscal_periods")
+}
